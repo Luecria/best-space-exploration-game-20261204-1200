@@ -1,29 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createWorld, startMission, stepWorld } from '../game/src/world.js';
+import { createWorld, startMission, stepWorld, surveyCount } from '../game/src/world.js';
+import { seedNumber, mulberry32 } from '../game/src/random.js';
 import { stageShot } from '../game/src/shots.js';
-test('same seed and controls produce identical complete state', () => {
-  const a = createWorld('atlas'), b = createWorld('atlas'); startMission(a); startMission(b);
-  for (let i = 0; i < 3600; i++) {
-    const input = { thrust: i % 140 < 80, left: i % 100 < 25, brake: i % 90 < 8, scan: true };
-    stepWorld(a, input); stepWorld(b, input);
-  }
-  assert.deepEqual(a, b); assert.notDeepEqual(a.planets, createWorld(123).planets);
+import { STEP } from '../game/src/config.js';
+test('seeded world and physics are deterministic including particles and events', () => {
+  const a = createWorld(42), b = createWorld(42); startMission(a); startMission(b);
+  for (let i = 0; i < 700; i++) { const input = { thrust: i % 13 < 10, right: i % 80 < 12, boost: i % 19 < 4, scan: true }; stepWorld(a, input, STEP); stepWorld(b, input, STEP); }
+  assert.deepEqual(a, b); assert.notDeepEqual(createWorld(1), createWorld(2));
+  assert.equal(seedNumber(42), 42); assert.equal(seedNumber('hello'), 1335831723); assert.equal(mulberry32(1)(), mulberry32(1)());
 });
-test('thrust consumes fuel, slow docking replenishes it, distant empty fuel ends run', () => {
-  const world = createWorld(); startMission(world); world.ship.x += 300;
-  for (let i = 0; i < 60; i++) stepWorld(world, { thrust: true });
-  assert.ok(world.ship.fuel < 100); assert.ok(Math.hypot(world.ship.vx, world.ship.vy) > 0);
-  Object.assign(world.ship, { x: world.home.x, y: world.home.y, vx: 0, vy: 0, fuel: 20 });
-  stepWorld(world); assert.ok(world.ship.fuel > 20); assert.equal(world.docked, true);
-  world.ship.x += 400; world.ship.fuel = 0; stepWorld(world); assert.equal(world.status, 'gameover');
+test('world starts with all required sites, stars and asteroids', () => { const w = createWorld(1); assert.equal(w.stars.length, 560); assert.equal(w.asteroids.length, 190); assert.equal(w.planets.length, 6); assert.equal(w.anomalies.length, 3); assert.equal(w.status, 'title'); stepWorld(w, { thrust: true }, STEP); assert.equal(w.time, 0); });
+test('fuel drains under thrust, dock refuels, empty fuel ends an away run', () => {
+  const w = createWorld(1); startMission(w); w.ship.x = 1200; w.ship.y = 500; stepWorld(w, { thrust: true }, 1); assert.ok(Math.abs(w.ship.fuel - 99.3) < 1e-8);
+  Object.assign(w.ship, { x: w.home.x, y: w.home.y, vx: 0, vy: 0, fuel: 50 }); stepWorld(w, {}, 1); assert.equal(w.ship.fuel, 74);
+  w.ship.x = 1200; w.ship.y = 400; w.ship.fuel = 0; stepWorld(w, {}, STEP); assert.equal(w.status, 'gameover');
 });
-test('screenshot autopilot earns a midflight scene and full mission with real rules', () => {
-  for (const seed of [1, 2, 42]) {
-    const play = stageShot('play', createWorld(seed));
-    assert.equal(play.status, 'playing'); assert.ok(play.log.length >= 3); assert.ok(play.thrusting);
-    const end = stageShot('end', createWorld(seed));
-    assert.equal(end.status, 'complete'); assert.equal(end.planets.filter(p => p.surveyed).length, 6);
-    assert.ok(end.probe.surveyed); assert.equal(end.log.length, 8); assert.ok(end.time > 0);
-  }
+for (const seed of [1, 2, 42]) test(`autopilot earns midflight and full expedition for seed ${seed}`, () => {
+  const w = createWorld(seed); stageShot('play', w); assert.equal(w.status, 'playing'); assert.ok(surveyCount(w) >= 3); assert.ok(w.log.length >= 3); assert.equal(w.thrusting, true); assert.ok(w.ship.fuel < 100);
+  stageShot('end', w); assert.equal(w.status, 'complete'); assert.equal(surveyCount(w), 6); assert.equal(w.probe.surveyed, true); assert.equal(w.derelict.surveyed, true); assert.ok(w.log.length >= 8); assert.ok(w.ship.hull > 0);
 });

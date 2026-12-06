@@ -1,36 +1,24 @@
 export function createAudio() {
-  let context, muted = false, hum, gain;
+  let ctx, muted = false, engine, gain;
+  const seen = new WeakSet();
   function unlock() {
-    try {
-      const Audio = globalThis.AudioContext || globalThis.webkitAudioContext;
-      if (!context && Audio) context = new Audio();
-      if (context?.state === 'suspended') context.resume().catch(() => {});
-    } catch { context = null; }
+    if (!ctx) { const AudioContext = window.AudioContext || window.webkitAudioContext; if (!AudioContext) return; ctx = new AudioContext(); engine = ctx.createOscillator(); gain = ctx.createGain(); engine.type = 'sawtooth'; engine.frequency.value = 43; gain.gain.value = 0; engine.connect(gain).connect(ctx.destination); engine.start(); }
+    ctx.resume();
   }
-  function tone(frequency, duration = 0.14, delay = 0, volume = 0.07) {
-    if (!context || muted || context.state !== 'running') return;
-    const oscillator = context.createOscillator(), envelope = context.createGain(), start = context.currentTime + delay;
-    oscillator.frequency.setValueAtTime(frequency, start);
-    envelope.gain.setValueAtTime(0, start); envelope.gain.linearRampToValueAtTime(volume, start + 0.01);
-    envelope.gain.exponentialRampToValueAtTime(0.001, start + duration);
-    oscillator.connect(envelope).connect(context.destination); oscillator.start(start); oscillator.stop(start + duration + 0.02);
+  function tone(freq, duration = 0.15, delay = 0, type = 'sine', volume = 0.06) {
+    if (!ctx || muted) return;
+    const o = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime + delay;
+    o.type = type; o.frequency.setValueAtTime(freq, t); g.gain.setValueAtTime(volume, t); g.gain.exponentialRampToValueAtTime(0.001, t + duration); o.connect(g).connect(ctx.destination); o.start(t); o.stop(t + duration);
   }
-  return {
-    unlock, get muted() { return muted; },
-    toggle() { muted = !muted; if (gain) gain.gain.value = 0; },
-    update(world) {
-      if (context && !hum) {
-        hum = context.createOscillator(); gain = context.createGain();
-        hum.type = 'triangle'; hum.frequency.value = 48; gain.gain.value = 0;
-        hum.connect(gain).connect(context.destination); hum.start();
-      }
-      if (gain) gain.gain.setTargetAtTime(!muted && world.status === 'playing' && world.thrusting ? 0.035 : 0, context.currentTime, 0.08);
-      for (const event of world.events) {
-        if (event === 'discovery') { tone(540); tone(810, 0.25, 0.1); tone(1080, 0.3, 0.2); }
-        if (event === 'lowFuel') { tone(220); tone(180, 0.2, 0.2); }
-        if (event === 'complete') [540, 675, 810, 1080].forEach((f, i) => tone(f, 0.5, i * 0.15));
-      }
-      if (world.scan.progress > 0 && world.tick % 24 === 0) tone(1200, 0.06, 0, 0.025);
-    },
-  };
+  return { unlock, get muted() { return muted; }, toggle() { muted = !muted; if (gain) gain.gain.value = 0; return muted; }, update(w) {
+    if (gain) { gain.gain.setTargetAtTime(!muted && w.status === 'playing' && w.thrusting ? (w.boosting ? 0.035 : 0.018) : 0, ctx.currentTime, 0.08); engine.frequency.setTargetAtTime(w.boosting ? 73 : 43, ctx.currentTime, 0.08); }
+    for (const event of w.events) {
+      if (seen.has(event)) continue; seen.add(event);
+      if (event.type === 'discovery') { const bright = event.id.startsWith('anomaly'); [bright ? 660 : 440, bright ? 880 : 554, bright ? 1320 : 660].forEach((f, i) => tone(f, 0.35, i * 0.11)); }
+      if (event.type === 'hullHit') tone(65, 0.24, 0, 'triangle', 0.2);
+      if (event.type === 'lowFuel' || event.type === 'lowHull') { tone(196); tone(147, 0.2, 0.2); }
+      if (event.type === 'scanTick') tone(900, 0.035, 0, 'sine', 0.025);
+      if (event.type === 'complete') [440, 554, 660, 880, 1108].forEach((f, i) => tone(f, 0.6, i * 0.14));
+    }
+  } };
 }

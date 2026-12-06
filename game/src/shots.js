@@ -1,34 +1,57 @@
+import { createWorld, startMission, stepWorld, distance, surveyCount, scanRange } from './world.js';
 import { STEP } from './config.js';
-import { createWorld, startMission, stepWorld, distance, surveyCount } from './world.js';
-// Staging uses actual thrust, braking, fuel and scanning; no discoveries or totals are fabricated.
-export function autopilotInput(world) {
-  const ship = world.ship;
-  const candidates = world.planets.filter(p => !p.surveyed);
-  if (!world.derelict.surveyed) candidates.push(world.derelict);
-  if (!candidates.length) candidates.push(world.probe);
-  let target = candidates.sort((a, b) => distance(ship, a) - distance(ship, b))[0];
-  if (ship.fuel < 18 || (world.docked && ship.fuel < 96)) target = world.home;
-  world.beacon = target.id;
-  const dx = target.x - ship.x, dy = target.y - ship.y, d = Math.hypot(dx, dy);
-  const stop = target.id === 'home' ? 45 : target.radius + 55;
-  const desiredSpeed = Math.min(185, Math.max(0, (d - stop) * 1.6));
-  const vx = dx / (d || 1) * desiredSpeed - ship.vx, vy = dy / (d || 1) * desiredSpeed - ship.vy;
-  const angle = Math.atan2(vy, vx);
-  const delta = Math.atan2(Math.sin(angle - ship.angle), Math.cos(angle - ship.angle));
-  return { left: delta < -0.035, right: delta > 0.035,
-    thrust: Math.abs(delta) < 0.25 && Math.hypot(vx, vy) > 18 && d > stop,
-    brake: d < stop + 65 || Math.abs(delta) > 1.3, scan: true };
+const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
+export function autopilotInput(w) {
+  const s = w.ship;
+  if (s.fuel < 18 || s.hull < 35) w.autopilotRefuel = true;
+  if (w.autopilotRefuel && w.docked && s.fuel > 96 && s.hull > 80) w.autopilotRefuel = false;
+  let target;
+  if (w.autopilotRefuel) target = w.home;
+  else {
+    const candidates = w.planets.filter(p => !p.surveyed);
+    if (!candidates.length) candidates.push(!w.derelict.surveyed ? w.derelict : w.probe);
+    const nearby = w.anomalies.filter(a => !a.surveyed && (distance(s, a) < 450 || a.id === w.autopilotAnomaly));
+    const sticky = [...candidates, ...nearby].find(p => p.id === w.autopilotTarget);
+    target = sticky || [...candidates, ...nearby].sort((a, b) => distance(s, a) - distance(s, b))[0];
+    w.autopilotTarget = target.id;
+  }
+  const d = distance(s, target), isHome = target === w.home;
+  const arrival = isHome ? 25 : Math.max(20, scanRange(target) - 55);
+  const desiredSpeed = Math.min(185, Math.max(0, (d - arrival) * 1.5));
+  let vx = (target.x - s.x) / Math.max(d, 1) * desiredSpeed + (target.vx || 0);
+  let vy = (target.y - s.y) / Math.max(d, 1) * desiredSpeed + (target.vy || 0);
+  const speed = Math.hypot(s.vx, s.vy);
+  if (speed > 35 && d > arrival + 70) {
+    const nx = s.vx / speed, ny = s.vy / speed;
+    const obstacle = w.asteroids.find(a => { const dx = a.x - s.x, dy = a.y - s.y, ahead = dx * nx + dy * ny; return ahead > 0 && ahead < 140 && Math.abs(dx * ny - dy * nx) < a.radius + 28; });
+    if (obstacle) { const side = ((obstacle.x - s.x) * -ny + (obstacle.y - s.y) * nx) > 0 ? -1 : 1; vx += -ny * 135 * side; vy += nx * 135 * side; }
+  }
+  const ex = vx - s.vx, ey = vy - s.vy;
+  const error = wrap(Math.atan2(ey, ex) - s.angle);
+  const inRange = !isHome && d <= scanRange(target) - 8;
+  return { left: error < -0.035, right: error > 0.035, thrust: Math.abs(error) < 0.22 && Math.hypot(ex, ey) > 12 && !(isHome && w.docked), brake: (Math.abs(error) > 0.7 && speed > 45) || (d < arrival + 35 && speed > (isHome ? 12 : 18)), scan: true, boost: false, inRange };
 }
 export function stageShot(name, world) {
   Object.assign(world, createWorld(world.seed));
   if (name === 'start') return world;
   startMission(world);
-  let afterDiscovery = 0;
-  for (let frame = 0; frame < 60 * 600 && world.status === 'playing'; frame++) {
-    stepWorld(world, autopilotInput(world), STEP);
+  let discoveryTime = null, afterThree = null;
+  for (let frame = 0; frame < 60 * 900 && world.status === 'playing'; frame++) {
+    if (name === 'anomaly' && !world.log.some(e => e.id.startsWith('anomaly'))) {
+      // This route explicitly seeks the closest bonus contact; flight uses identical physics.
+      const a = world.anomalies.filter(a => !a.surveyed).sort((a, b) => distance(world.ship, a) - distance(world.ship, b))[0];
+      world.autopilotAnomaly = a.id;
+      world.autopilotTarget = a.id;
+    }
+    const input = autopilotInput(world);
+    stepWorld(world, input, STEP);
     if (name === 'play' && surveyCount(world) >= 3) {
-      afterDiscovery++;
-      if (afterDiscovery > 105 && world.thrusting) break;
+      afterThree ??= world.time;
+      if (world.time - afterThree > 0.7 && world.thrusting) break;
+    }
+    if (name === 'anomaly' && world.log.some(e => e.id.startsWith('anomaly'))) {
+      discoveryTime ??= world.time;
+      if (world.time - discoveryTime >= 0.6) break;
     }
   }
   return world;
